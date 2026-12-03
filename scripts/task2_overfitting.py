@@ -176,6 +176,42 @@ def plot_weights(models, summaries):
     save_fig(fig, "task2_weights.png")
 
 
+def plot_overfit_scores(histories, summaries):
+    fig, axes = plt.subplots(1, 4, figsize=(20, 4.5), gridspec_kw={"width_ratios": [2, 1, 1, 1]})
+    names, labels = list(REG_RUNS), list(REG_RUNS.values())
+    colors = [f"C{i}" for i in range(len(names))]
+    ax = axes[0]
+    for name, label, color in zip(names, labels, colors):
+        h, s = histories[name], summaries[name]
+        epochs = np.arange(1, len(h["val_loss"]) + 1)
+        running_min = np.minimum.accumulate(h["val_loss"])
+        ax.plot(epochs, h["val_loss"], color=color, label=label)
+        ax.fill_between(epochs, running_min, h["val_loss"], color=color, alpha=0.15)
+        if s["onset_epoch"]:
+            ax.axvline(s["onset_epoch"], color=color, ls=":", lw=1.5)
+    ax.set(xlabel="epoch", ylabel="validation loss",
+           title="Validation loss; shaded = rise above best-so-far, dotted = onset epoch")
+    ax.legend(fontsize=8)
+    rise = [100 * (summaries[n]["final_val_loss"] / summaries[n]["min_val_loss"] - 1) for n in names]
+    scores = [
+        ("Onset epoch (val-loss minimum)\nlater = overfits later", [summaries[n]["onset_epoch"] for n in names], "{:.0f}"),
+        ("Val-loss rise after minimum [%]\n(final − min) / min, lower = better", rise, "{:.0f}%"),
+        ("Final train − val accuracy gap [%]\nlower = better", [100 * summaries[n]["final_gap"] for n in names],
+         "{:.1f}%"),
+    ]
+    for ax, (title, values, fmt) in zip(axes[1:], scores):
+        bars = ax.bar(range(len(names)), values, color=colors)
+        ax.bar_label(bars, [fmt.format(v) for v in values])
+        ax.set_xticks(range(len(names)), [l.replace(" λ=", "\nλ=").replace(" p=", "\np=") for l in labels],
+                      fontsize=8)
+        ax.set_title(title, fontsize=10)
+        ax.margins(y=0.15)
+    for ax in axes:
+        ax.grid(alpha=0.3, axis="y")
+    fig.suptitle(f"Overfitting scores (width {LARGE_WIDTH}, {EPOCHS} epochs)", y=1.04)
+    save_fig(fig, "task2_overfitting_scores.png")
+
+
 def main():
     X, y, Xt, yt = load_cifar10()
     tr, va = train_val_split(y)
@@ -201,6 +237,7 @@ def main():
     plot_curves(REG_RUNS, histories, summaries, "task2_regularization_curves.png",
                 f"Dropout vs weight decay on the large CNN (width {LARGE_WIDTH})")
     plot_weights(models, summaries)
+    plot_overfit_scores(histories, summaries)
 
 
 if __name__ == "__main__":
