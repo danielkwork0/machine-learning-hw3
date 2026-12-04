@@ -8,7 +8,7 @@ import torch.nn as nn
 from scripts import common
 from scripts.common import (DEVICE, SEED, VAL_FRAC, build_cnn, count_params, fit, load_cifar10, predict, save_fig,
                             set_seed, train_val_split)
-from scripts.task1_cnn_vs_mlp import CNN_BASE_WIDTH, config_name
+from scripts.task1_cnn_vs_mlp import CNN_BASE_WIDTH
 
 OUT = "task2"
 EPOCHS = 40
@@ -20,14 +20,16 @@ WEIGHT_DECAY = 5e-4
 ONSET_REL = 0.02
 ONSET_PATIENCE = 3
 GAP_THRESHOLD = 0.10
+GAP_PATIENCE = 3
+TRAIN_LOSS_FITTED = 0.01
 
 RUNS = {
     "w64": {"width": LARGE_WIDTH, "dropout": 0.0, "weight_decay": 0.0},
     "w64_dropout": {"width": LARGE_WIDTH, "dropout": DROPOUT, "weight_decay": 0.0},
     "w64_wd": {"width": LARGE_WIDTH, "dropout": 0.0, "weight_decay": WEIGHT_DECAY},
 }
-BASE = "w32_task1"
-SIZE_RUNS = {BASE: f"width {CNN_BASE_WIDTH} (Task 1 search run)", "w64": f"width {LARGE_WIDTH}"}
+BASE = "w32"
+SIZE_RUNS = {BASE: f"width {CNN_BASE_WIDTH}", "w64": f"width {LARGE_WIDTH}"}
 REG_RUNS = {
     "w64": "no regularization",
     "w64_dropout": f"dropout p={DROPOUT}",
@@ -56,10 +58,11 @@ def train_run(name, cfg, X, y, tr, va):
     return history, model
 
 
-def task1_base_history():
-    # same split, optimizer, lr and init as the Task 2 runs; only its length (search epochs) differs
-    cfg = {"width": CNN_BASE_WIDTH, "optimizer": OPTIMIZER, "lr": LR}
-    return json.loads((common.RESULTS_DIR / "task1/search/cnn" / f"{config_name(cfg)}.json").read_text())
+def base_run():
+    # Task 3's no-augmentation run: same split, seed, optimizer, lr and epochs as the width-64 runs
+    model = build_cnn(CNN_BASE_WIDTH).to(DEVICE)
+    model.load_state_dict(torch.load(common.RESULTS_DIR / "task3/none.pt", map_location=DEVICE))
+    return json.loads((common.RESULTS_DIR / "task3/none.json").read_text()), model
 
 
 def overfit_onset(val_loss):
@@ -78,9 +81,19 @@ def overfit_onset(val_loss):
     return None, None
 
 
+def recovery_epoch(val_loss, onset):
+    # first epoch after a confirmed onset where val loss drops back below the onset minimum
+    below = np.nonzero(np.array(val_loss[onset:]) < val_loss[onset - 1])[0]
+    return onset + int(below[0]) + 1 if len(below) else None
+
+
 def gap_onset(h):
-    over = np.nonzero(np.array(h["train_acc"]) - np.array(h["val_acc"]) > GAP_THRESHOLD)[0]
-    return int(over[0]) + 1 if len(over) else None
+    # first epoch of GAP_PATIENCE consecutive epochs above the threshold, so a one-epoch val dip does not count
+    over = np.array(h["train_acc"]) - np.array(h["val_acc"]) > GAP_THRESHOLD
+    for epoch in range(len(over) - GAP_PATIENCE + 1):
+        if over[epoch:epoch + GAP_PATIENCE].all():
+            return epoch + 1
+    return None
 
 
 def layer_norms(model):
@@ -96,6 +109,7 @@ def summarize(cfg, h, params, test_acc=None, norms=None):
         "params": params,
         "onset_epoch": onset,
         "onset_confirmed_epoch": confirmed,
+        "recovery_epoch": recovery_epoch(h["val_loss"], onset) if onset else None,
         "gap_onset_epoch": gap_onset(h),
         "min_val_loss": min(h["val_loss"]),
         "final_val_loss": h["val_loss"][-1],
@@ -115,6 +129,7 @@ def print_table(summaries):
         ("params", lambda s: f"{s['params']:,}"),
         ("onset", lambda s: s["onset_epoch"]),
         ("confirmed", lambda s: s["onset_confirmed_epoch"]),
+        ("recovered", lambda s: s["recovery_epoch"] or "-"),
         (f"gap>{GAP_THRESHOLD:.0%}", lambda s: s["gap_onset_epoch"]),
         ("min/final val loss", lambda s: f"{s['min_val_loss']:.3f}/{s['final_val_loss']:.3f}"),
         ("best val acc (ep)", lambda s: f"{s['best_val_acc']:.4f} ({s['best_val_epoch']})"),
@@ -141,12 +156,18 @@ def plot_curves(runs, histories, summaries, fname, title):
             axes[0].plot(s["onset_epoch"], h["val_loss"][s["onset_epoch"] - 1], "*", color=color, ms=14, mec="k")
             axes[0].plot(s["onset_confirmed_epoch"], h["val_loss"][s["onset_confirmed_epoch"] - 1], "X",
                          color=color, ms=9, mec="k")
+        if s["recovery_epoch"]:
+            axes[0].plot(s["recovery_epoch"], h["val_loss"][s["recovery_epoch"] - 1], "v", color=color, ms=10,
+                         mec="k")
         if s["gap_onset_epoch"]:
             axes[2].plot(s["gap_onset_epoch"], gap[s["gap_onset_epoch"] - 1], "o", color=color, ms=8, mec="k")
     axes[0].plot([], [], "k--", label="train (dashed)")
     axes[0].plot([], [], "k*", ms=12, label="onset = val-loss minimum")
     axes[0].plot([], [], "kX", ms=8, label=f"confirmed: >{ONSET_REL:.0%} above min for {ONSET_PATIENCE} epochs")
-    axes[2].axhline(GAP_THRESHOLD, color="gray", ls=":", label=f"gap threshold δ={GAP_THRESHOLD:.0%}")
+    if any(summaries[n]["recovery_epoch"] for n in runs):
+        axes[0].plot([], [], "kv", ms=8, label="recovered: back below the onset minimum")
+    axes[2].axhline(GAP_THRESHOLD, color="gray", ls=":",
+                    label=f"gap threshold δ={GAP_THRESHOLD:.0%} for {GAP_PATIENCE} epochs")
     axes[0].set(xlabel="epoch", ylabel="cross-entropy loss", title="Loss (solid = validation)")
     axes[1].set(xlabel="epoch", ylabel="accuracy", title="Accuracy (solid = validation)")
     axes[2].set(xlabel="epoch", ylabel="train acc − val acc", title="Generalization gap")
@@ -212,6 +233,49 @@ def plot_overfit_scores(histories, summaries):
     save_fig(fig, "task2_overfitting_scores.png")
 
 
+def plot_weight_decay_recovery(histories, models, X_val, y_val):
+    fig, axes = plt.subplots(1, 2, figsize=(15, 4.5))
+    ax = axes[0]
+    for name, color in [("w64", "C0"), ("w64_wd", "C2")]:
+        h = histories[name]
+        epochs = np.arange(1, len(h["val_loss"]) + 1)
+        ax.plot(epochs, h["val_loss"], color=color, label=f"{REG_RUNS[name]}: validation")
+        ax.plot(epochs, h["train_loss"], "--", color=color, label=f"{REG_RUNS[name]}: train")
+    wd = histories["w64_wd"]
+    onset = summarize(RUNS["w64_wd"], wd, 0)["onset_epoch"]
+    peak = onset + int(np.argmax(wd["val_loss"][onset:]))
+    # first epoch where training loss is ~0: from here the decay term dominates the gradient
+    fitted = int(np.nonzero(np.array(wd["train_loss"]) < TRAIN_LOSS_FITTED)[0][0]) + 1
+    for (start, end), label, color in [((1, onset), "1. learning", "tab:gray"),
+                                       ((onset, fitted), "2. overfitting", "tab:red"),
+                                       ((fitted, len(wd["val_loss"])), "3. decay shrinks weights", "tab:green")]:
+        ax.axvspan(start, end, color=color, alpha=0.08)
+        ax.text((start + end) / 2, 1.02, label, ha="center", va="bottom", fontsize=9,
+                transform=ax.get_xaxis_transform())
+    ax.annotate(f"peak +{wd['val_loss'][peak] / wd['val_loss'][onset - 1] - 1:.0%} above minimum",
+                (peak + 1, wd["val_loss"][peak]), (peak + 4, wd["val_loss"][peak] + 0.25),
+                arrowprops={"arrowstyle": "->"}, fontsize=9)
+    ax.annotate("new minimum", (len(wd["val_loss"]), wd["val_loss"][-1]), (len(wd["val_loss"]) - 9, 0.3),
+                arrowprops={"arrowstyle": "->"}, fontsize=9)
+    ax.set(xlabel="epoch", ylabel="cross-entropy loss", ylim=(0, 1.2))
+    ax.set_title("Weight decay: validation loss rises, then recovers once training loss ≈ 0", pad=20)
+    ax.legend(fontsize=8, loc="lower left")
+    ax = axes[1]
+    bins = np.linspace(0.1, 1, 37)
+    for i, (name, label) in enumerate(REG_RUNS.items()):
+        probs = predict(models[name], X_val).softmax(1)
+        conf, pred = probs.max(1)
+        wrong = conf[pred != y_val].numpy()
+        ax.hist(wrong, bins=bins, histtype="step", lw=2, color=f"C{i}",
+                label=f"{label}: mean {wrong.mean():.2f}, {(wrong > 0.99).mean():.0%} above 0.99")
+    ax.set(xlabel="confidence of the wrong prediction (max softmax probability)", ylabel="validation images",
+           title=f"Confidence on misclassified validation images after {EPOCHS} epochs")
+    ax.legend(fontsize=8, loc="upper left")
+    for ax in axes:
+        ax.grid(alpha=0.3)
+    save_fig(fig, "task2_weight_decay_recovery.png")
+
+
 def main():
     X, y, Xt, yt = load_cifar10()
     tr, va = train_val_split(y)
@@ -222,13 +286,16 @@ def main():
         test_preds[name] = preds.tolist()
         summaries[name] = summarize(cfg, histories[name], count_params(models[name]),
                                     (preds == yt).float().mean().item(), layer_norms(models[name]))
-    histories[BASE] = task1_base_history()
+    histories[BASE], base_model = base_run()
+    base_preds = predict(base_model, Xt).argmax(1)
+    test_preds[BASE] = base_preds.tolist()
     summaries[BASE] = summarize({"width": CNN_BASE_WIDTH, "dropout": 0.0, "weight_decay": 0.0}, histories[BASE],
-                                count_params(build_cnn(CNN_BASE_WIDTH)))
+                                count_params(base_model), (base_preds == yt).float().mean().item(),
+                                layer_norms(base_model))
 
     meta = {"seed": SEED, "device": DEVICE.type, "n_train": len(tr), "n_val": len(va), "val_frac": VAL_FRAC,
             "epochs": EPOCHS, "optimizer": OPTIMIZER, "lr": LR, "init": "pytorch_default", "onset_rel": ONSET_REL,
-            "onset_patience": ONSET_PATIENCE, "gap_threshold": GAP_THRESHOLD, "layer_names": LAYER_NAMES}
+            "onset_patience": ONSET_PATIENCE, "gap_threshold": GAP_THRESHOLD, "gap_patience": GAP_PATIENCE, "layer_names": LAYER_NAMES}
     (run_dir() / "summary.json").write_text(json.dumps({"meta": meta, **summaries}, indent=2))
     (run_dir() / "test_predictions.json").write_text(json.dumps({"y_true": yt.tolist(), **test_preds}))
     print_table(summaries)
@@ -238,6 +305,7 @@ def main():
                 f"Dropout vs weight decay on the large CNN (width {LARGE_WIDTH})")
     plot_weights(models, summaries)
     plot_overfit_scores(histories, summaries)
+    plot_weight_decay_recovery(histories, models, X[va], y[va])
 
 
 if __name__ == "__main__":

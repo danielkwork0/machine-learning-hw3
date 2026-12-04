@@ -12,6 +12,7 @@
     "onset_rel": 0.02,
     "onset_patience": 3,
     "gap_threshold": 0.1,
+    "gap_patience": 3,
     "layer_names": [
       "conv1",
       "conv2",
@@ -31,6 +32,7 @@
     "params": 2198602,
     "onset_epoch": 5,
     "onset_confirmed_epoch": 8,
+    "recovery_epoch": null,
     "gap_onset_epoch": 6,
     "min_val_loss": 0.5348685383796692,
     "final_val_loss": 0.829236626625061,
@@ -60,7 +62,8 @@
     "params": 2198602,
     "onset_epoch": 8,
     "onset_confirmed_epoch": 11,
-    "gap_onset_epoch": 4,
+    "recovery_epoch": null,
+    "gap_onset_epoch": 16,
     "min_val_loss": 0.5538831949234009,
     "final_val_loss": 0.8084165453910828,
     "best_val_acc": 0.8722000122070312,
@@ -89,6 +92,7 @@
     "params": 2198602,
     "onset_epoch": 7,
     "onset_confirmed_epoch": 10,
+    "recovery_epoch": 19,
     "gap_onset_epoch": 8,
     "min_val_loss": 0.46888646483421326,
     "final_val_loss": 0.46888646483421326,
@@ -110,24 +114,34 @@
       4.399685859680176
     ]
   },
-  "w32_task1": {
+  "w32": {
     "width": 32,
     "dropout": 0.0,
     "weight_decay": 0.0,
-    "epochs": 15,
+    "epochs": 40,
     "params": 815018,
     "onset_epoch": 8,
-    "onset_confirmed_epoch": 12,
+    "onset_confirmed_epoch": 11,
+    "recovery_epoch": null,
     "gap_onset_epoch": 7,
-    "min_val_loss": 0.5827646851539612,
-    "final_val_loss": 0.7785916924476624,
-    "best_val_acc": 0.8320000171661377,
-    "best_val_epoch": 12,
-    "final_train_acc": 0.9893777777777778,
-    "final_val_acc": 0.8294000029563904,
-    "final_gap": 0.15997777482138742,
-    "test_acc": null,
-    "sec_per_epoch": 10.69975689453228,
-    "layer_norms": null
+    "min_val_loss": 0.5713127255439758,
+    "final_val_loss": 0.8818742036819458,
+    "best_val_acc": 0.8565999865531921,
+    "best_val_epoch": 20,
+    "final_train_acc": 1.0,
+    "final_val_acc": 0.8533999919891357,
+    "final_gap": 0.14660000801086426,
+    "test_acc": 0.84579998254776,
+    "sec_per_epoch": 13.376384457254607,
+    "layer_norms": [
+      5.319074630737305,
+      5.880704879760742,
+      7.456049919128418,
+      8.247063636779785,
+      10.123367309570312,
+      10.87404727935791,
+      14.311857223510742,
+      6.632976531982422
+    ]
   }
 }
