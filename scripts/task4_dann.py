@@ -234,12 +234,14 @@ def plot_architecture():
     }
     colours = {"in": "#eeeeee", "f": "#cfe2f3", "y": "#d9ead3", "grl": "#f4cccc", "d": "#fce5cd", "oy": "#ffffff",
                "od": "#ffffff"}
-    for k, (x, y, text) in boxes.items():
-        ax.text(x, y, text, ha="center", va="center", fontsize=9,
-                bbox={"boxstyle": "round,pad=0.5", "fc": colours[k], "ec": "k"})
+    texts = {k: ax.text(x, y, text, ha="center", va="center", fontsize=9,
+                        bbox={"boxstyle": "round,pad=0.5", "fc": colours[k], "ec": "k"})
+             for k, (x, y, text) in boxes.items()}
     for a, b in [("in", "f"), ("f", "y"), ("f", "grl"), ("grl", "d"), ("y", "oy"), ("d", "od")]:
-        ax.annotate("", xy=boxes[b][:2], xytext=boxes[a][:2],
-                    arrowprops={"arrowstyle": "-|>", "shrinkA": 45, "shrinkB": 45, "lw": 1.5})
+        # anchoring on the text artists makes the arrows start and end at the box edges
+        ax.annotate("", xy=(0.5, 0.5), xycoords=texts[b], xytext=(0.5, 0.5), textcoords=texts[a],
+                    arrowprops={"arrowstyle": "-|>", "patchA": texts[a].get_bbox_patch(),
+                                "patchB": texts[b].get_bbox_patch(), "lw": 1.5})
     ax.text(0.5, -0.02, "plain CNN = the same network with λ = 0: the domain head still learns (as a probe) "
             "but sends no gradient back into G_f", ha="center", fontsize=9, style="italic")
     ax.set_xlim(0, 1)
@@ -268,7 +270,7 @@ def plot_samples(data):
 
 
 def plot_curves(histories):
-    fig, axes = plt.subplots(1, 3, figsize=(17, 4.5))
+    fig, axes = plt.subplots(1, 3, figsize=(18, 4.5), gridspec_kw={"wspace": 0.35})
     for i, (name, h) in enumerate(histories.items()):
         epochs = np.arange(1, len(h["epoch_time"]) + 1)
         for dom, ls in [("cifar", "-"), ("stl", "--")]:
