@@ -194,7 +194,7 @@ def plot_per_class(summaries, best):
         ax.bar(x + i * bar_w, delta, bar_w, label=LABELS[name], color=f"C{i + 1}")
     ax.axhline(0, color="k", lw=1)
     ax.set_xticks(x + bar_w * (len(shown) - 1) / 2, CLASSES)
-    ax.set(ylabel="Δ test accuracy vs no augmentation [pts]", title="Per-class effect of augmentation")
+    ax.set(ylabel="Δ per-class test accuracy\n(run − no augmentation) [% points]", title="Per-class effect of augmentation")
     ax.grid(alpha=0.3, axis="y")
     ax.legend()
     save_fig(fig, "task3_per_class.png")

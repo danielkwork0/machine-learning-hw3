@@ -12,6 +12,8 @@ import torch.nn.functional as F
 from PIL import Image
 from sklearn.linear_model import LogisticRegression
 from sklearn.manifold import TSNE
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from scripts import common
 from scripts.common import (CLASSES, DEVICE, EVAL_BATCH_SIZE, SEED, build_cnn, build_mlp, channel_stats, denormalize,
@@ -202,6 +204,41 @@ def domain_probe(model, data):
     return float(np.mean([(pred[d == k] == k).mean() for k in (0, 1)]))
 
 
+def pixel_stats(X):
+    X = denormalize(X)
+    gx, gy = (X[..., :, 1:] - X[..., :, :-1]).abs(), (X[..., 1:, :] - X[..., :-1, :]).abs()
+    centre = X[..., 8:24, 8:24].flatten(2)
+    border = torch.cat([X[..., :4, :].flatten(2), X[..., -4:, :].flatten(2),
+                        X[..., 4:-4, :4].flatten(2), X[..., 4:-4, -4:].flatten(2)], 2)
+    return {"colour": torch.cat([X.mean((2, 3)), X.std((2, 3))], 1),
+            "sharpness": torch.stack([gx.mean((1, 2, 3)), gy.mean((1, 2, 3))], 1),
+            "framing": torch.cat([centre.mean(2) - border.mean(2), centre.std(2) - border.std(2),
+                                  (gx[..., 8:24, 8:23].mean((1, 2, 3)) - gx.mean((1, 2, 3)))[:, None]], 1)}
+
+
+def pixel_probe(data):
+    # same probe as domain_probe, but on hand-made image statistics instead of CNN features:
+    # how far simple low-level cues alone get at telling the datasets apart
+    def xy(split, keys):
+        s = [pixel_stats(data[dom][split][0]) for dom in DOMAINS]
+        X = torch.cat([torch.cat([si[k] for k in keys], 1) for si in s]).numpy()
+        return X, np.repeat([0, 1], [len(data[dom][split][0]) for dom in DOMAINS])
+
+    out = {}
+    for keys in (["colour"], ["sharpness"], ["framing"], ["colour", "sharpness", "framing"]):
+        probe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, class_weight="balanced"))
+        probe.fit(*xy("val", keys))
+        X, d = xy("test", keys)
+        pred = probe.predict(X)
+        out["+".join(keys)] = float(np.mean([(pred[d == k] == k).mean() for k in (0, 1)]))
+    for dom in DOMAINS:
+        s = pixel_stats(data[dom]["test"][0])
+        out[f"mean_rgb_{dom}"] = s["colour"][:, :3].mean(0).tolist()
+        out[f"contrast_{dom}"] = float(s["colour"][:, 3:].mean())
+        out[f"edge_strength_{dom}"] = float(s["sharpness"].mean())
+    return out
+
+
 def task1_baselines(data):
     s = json.loads((common.RESULTS_DIR / "task1" / "summary.json").read_text())
     models = {"mlp_t1": build_mlp(s["mlp"]["config"]["hidden"], s["mlp"]["config"]["dropout"]),
@@ -375,6 +412,7 @@ def main():
             **{f"n_{split}_{dom}": len(data[dom][split][1]) for dom in DOMAINS for split in ("train", "val", "test")}}
     run_dir().mkdir(parents=True, exist_ok=True)
     (run_dir() / "baselines.json").write_text(json.dumps(baselines, indent=2))
+    (run_dir() / "pixel_probe.json").write_text(json.dumps(pixel_probe(data), indent=2))
     all_summaries = {}
     for setting, stl_labels in SETTINGS.items():
         histories, models, summaries = {}, {}, {}
