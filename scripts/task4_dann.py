@@ -10,10 +10,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
-from sklearn.linear_model import LogisticRegression
-from sklearn.manifold import TSNE
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 from scripts import common
 from scripts.common import (CLASSES, DEVICE, EVAL_BATCH_SIZE, SEED, build_cnn, build_mlp, channel_stats, denormalize,
@@ -31,16 +27,14 @@ DOMAIN_BATCH = 64
 DOMAIN_HIDDEN = 256
 LAMBDA_MAX = 1.0
 LAMBDA_GAMMA = 10
-# sign of lambda picks what the trunk does with the domain label: > 0 hide it, 0 ignore it, < 0 learn it
-RUNS = {"cnn": 0.0, "dann": LAMBDA_MAX, "cnn_domain": -LAMBDA_MAX}
-# whether the class loss sees STL's content labels; "uda" = unsupervised domain adaptation (STL labels hidden)
-SETTINGS = {"supervised": True, "uda": False}
-LABELS = {"mlp_t1": "Task 1 MLP (CIFAR only)", "cnn_t1": "Task 1 CNN (CIFAR only)", "cnn": "CNN",
-          "dann": "DANN", "cnn_domain": "CNN + domain loss"}
-SETTING_LABELS = {"supervised": "STL labels used", "uda": "STL labels hidden (UDA)"}
+# lambda > 0 makes the trunk hide the domain; at 0 it ignores it
+RUNS = {"cnn": 0.0, "dann": LAMBDA_MAX}
+# unsupervised domain adaptation: the class loss never sees STL's content labels
+SETTING = "uda"
+SETTING_LABEL = "STL labels hidden (UDA)"
+LABELS = {"mlp_t1": "Task 1 MLP (CIFAR only)", "cnn_t1": "Task 1 CNN (CIFAR only)", "cnn": "CNN", "dann": "DANN"}
 DEMO_CLASSES = ["airplane", "automobile", "bird", "dog", "horse", "ship"]
 N_DEMO = 5
-TSNE_PER_DOMAIN = 1000
 
 
 def run_dir(setting=None):
@@ -110,7 +104,7 @@ def lambda_at(progress, lam_max):
     return lam_max * (2 / (1 + math.exp(-LAMBDA_GAMMA * progress)) - 1)
 
 
-def train_epoch(model, opt, data, epoch, lam_max, stl_labels):
+def train_epoch(model, opt, data, epoch, lam_max):
     model.train()
     (Xs, ys), (Xt, yt) = data["cifar"]["train"], data["stl"]["train"]
     n_steps = len(Xs) // DOMAIN_BATCH
@@ -118,7 +112,6 @@ def train_epoch(model, opt, data, epoch, lam_max, stl_labels):
     # STL is ~9x smaller, so it is reshuffled and cycled to fill half of every batch
     perm_t = torch.cat([torch.randperm(len(Xt)) for _ in range(math.ceil(n_steps * DOMAIN_BATCH / len(Xt)))])
     d = torch.cat([torch.zeros(DOMAIN_BATCH), torch.ones(DOMAIN_BATCH)]).to(DEVICE)
-    n_cls = 2 * DOMAIN_BATCH if stl_labels else DOMAIN_BATCH
     totals = np.zeros(3)
     for step in range(n_steps):
         model.lam = lambda_at((epoch + step / n_steps) / EPOCHS, lam_max)
@@ -127,7 +120,7 @@ def train_epoch(model, opt, data, epoch, lam_max, stl_labels):
         x = torch.cat([Xs[perm_s[i]], Xt[perm_t[i]]]).to(DEVICE)
         y = torch.cat([ys[perm_s[i]], yt[perm_t[i]]]).to(DEVICE)
         class_logits, domain_logits = model(x)
-        cls_loss = F.cross_entropy(class_logits[:n_cls], y[:n_cls])
+        cls_loss = F.cross_entropy(class_logits[:DOMAIN_BATCH], y[:DOMAIN_BATCH])
         dom_loss = F.binary_cross_entropy_with_logits(domain_logits, d)
         opt.zero_grad()
         (cls_loss + dom_loss).backward()
@@ -141,12 +134,6 @@ def predict_both(model, X):
     model.eval()
     out = [model(X[i:i + EVAL_BATCH_SIZE].to(DEVICE)) for i in range(0, len(X), EVAL_BATCH_SIZE)]
     return torch.cat([o[0] for o in out]).cpu(), torch.cat([o[1] for o in out]).cpu()
-
-
-@torch.no_grad()
-def features(model, X):
-    model.eval()
-    return torch.cat([model.features(X[i:i + EVAL_BATCH_SIZE].to(DEVICE)) for i in range(0, len(X), EVAL_BATCH_SIZE)]).cpu()
 
 
 def evaluate(model, data, split):
@@ -174,7 +161,7 @@ def train_run(setting, name, lam_max, data):
     history = {}
     for epoch in range(EPOCHS):
         t0 = time.perf_counter()
-        cls_loss, dom_loss, dom_acc = train_epoch(model, opt, data, epoch, lam_max, SETTINGS[setting])
+        cls_loss, dom_loss, dom_acc = train_epoch(model, opt, data, epoch, lam_max)
         if DEVICE.type == "mps":
             torch.mps.synchronize()
         elapsed = time.perf_counter() - t0
@@ -190,53 +177,6 @@ def train_run(setting, name, lam_max, data):
     hist_path.write_text(json.dumps(history))
     torch.save(model.state_dict(), weights_path)
     return history, model
-
-
-def domain_probe(model, data):
-    # a fresh linear probe on frozen features: the adversarial head can be fooled while domain info is still there
-    def xy(split):
-        f = [features(model, data[dom][split][0]) for dom in DOMAINS]
-        return torch.cat(f).numpy(), np.repeat([0, 1], [len(x) for x in f])
-
-    probe = LogisticRegression(max_iter=2000, class_weight="balanced").fit(*xy("val"))
-    X, d = xy("test")
-    pred = probe.predict(X)
-    return float(np.mean([(pred[d == k] == k).mean() for k in (0, 1)]))
-
-
-def pixel_stats(X):
-    X = denormalize(X)
-    gx, gy = (X[..., :, 1:] - X[..., :, :-1]).abs(), (X[..., 1:, :] - X[..., :-1, :]).abs()
-    centre = X[..., 8:24, 8:24].flatten(2)
-    border = torch.cat([X[..., :4, :].flatten(2), X[..., -4:, :].flatten(2),
-                        X[..., 4:-4, :4].flatten(2), X[..., 4:-4, -4:].flatten(2)], 2)
-    return {"colour": torch.cat([X.mean((2, 3)), X.std((2, 3))], 1),
-            "sharpness": torch.stack([gx.mean((1, 2, 3)), gy.mean((1, 2, 3))], 1),
-            "framing": torch.cat([centre.mean(2) - border.mean(2), centre.std(2) - border.std(2),
-                                  (gx[..., 8:24, 8:23].mean((1, 2, 3)) - gx.mean((1, 2, 3)))[:, None]], 1)}
-
-
-def pixel_probe(data):
-    # same probe as domain_probe, but on hand-made image statistics instead of CNN features:
-    # how far simple low-level cues alone get at telling the datasets apart
-    def xy(split, keys):
-        s = [pixel_stats(data[dom][split][0]) for dom in DOMAINS]
-        X = torch.cat([torch.cat([si[k] for k in keys], 1) for si in s]).numpy()
-        return X, np.repeat([0, 1], [len(data[dom][split][0]) for dom in DOMAINS])
-
-    out = {}
-    for keys in (["colour"], ["sharpness"], ["framing"], ["colour", "sharpness", "framing"]):
-        probe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, class_weight="balanced"))
-        probe.fit(*xy("val", keys))
-        X, d = xy("test", keys)
-        pred = probe.predict(X)
-        out["+".join(keys)] = float(np.mean([(pred[d == k] == k).mean() for k in (0, 1)]))
-    for dom in DOMAINS:
-        s = pixel_stats(data[dom]["test"][0])
-        out[f"mean_rgb_{dom}"] = s["colour"][:, :3].mean(0).tolist()
-        out[f"contrast_{dom}"] = float(s["colour"][:, 3:].mean())
-        out[f"edge_strength_{dom}"] = float(s["sharpness"].mean())
-    return out
 
 
 def task1_baselines(data):
@@ -255,7 +195,7 @@ def task1_baselines(data):
 
 
 def summarize(setting, name, lam_max, h, model, data):
-    s = {"lambda_max": lam_max, "sec_per_epoch": float(np.mean(h["epoch_time"])), "domain_probe_acc": domain_probe(model, data),
+    s = {"lambda_max": lam_max, "sec_per_epoch": float(np.mean(h["epoch_time"])),
          "final_val_domain_head_acc": h["val_domain_acc"][-1]}
     for dom in DOMAINS:
         y = data[dom]["test"][1]
@@ -264,7 +204,7 @@ def summarize(setting, name, lam_max, h, model, data):
         s[f"test_acc_{dom}"] = float((pred == y).float().mean())
         s[f"per_class_acc_{dom}"] = [float((pred[y == k] == k).float().mean()) for k in range(len(SHARED))]
     print(f"[{setting}/{name}] test cifar {s['test_acc_cifar']:.4f}  stl {s['test_acc_stl']:.4f}  "
-          f"domain probe {s['domain_probe_acc']:.3f}")
+          f"domain head {s['final_val_domain_head_acc']:.3f}")
     return s
 
 
@@ -276,7 +216,7 @@ def plot_architecture():
         "y": (0.58, 0.78, "class head G_y\nLinear 256 → 9"),
         "grl": (0.50, 0.22, "GRL\nforward: identity\nbackward: × (−λ)"),
         "d": (0.72, 0.22, "domain head G_d\nMLP 256 → 256 → 1"),
-        "oy": (0.88, 0.78, "class cross-entropy\nCIFAR + STL labels,\nor CIFAR only (UDA)"),
+        "oy": (0.88, 0.78, "class cross-entropy\nCIFAR labels only"),
         "od": (0.92, 0.22, "domain\nCIFAR / STL\nbinary CE"),
     }
     colours = {"in": "#eeeeee", "f": "#cfe2f3", "y": "#d9ead3", "grl": "#f4cccc", "d": "#fce5cd", "oy": "#ffffff",
@@ -289,8 +229,8 @@ def plot_architecture():
         ax.annotate("", xy=(0.5, 0.5), xycoords=texts[b], xytext=(0.5, 0.5), textcoords=texts[a],
                     arrowprops={"arrowstyle": "-|>", "patchA": texts[a].get_bbox_patch(),
                                 "patchB": texts[b].get_bbox_patch(), "lw": 1.5})
-    ax.text(0.5, -0.02, "λ > 0: DANN, G_f hides the domain  ·  λ = 0: plain CNN, the domain head only probes G_f  ·  "
-            "λ < 0: CNN + domain loss, G_f learns the domain", ha="center", fontsize=9, style="italic")
+    ax.text(0.5, -0.02, "λ > 0: DANN, G_f hides the domain  ·  λ = 0: plain CNN, the domain head only probes G_f",
+            ha="center", fontsize=9, style="italic")
     ax.set_xlim(0, 1)
     ax.set_ylim(-0.05, 1)
     ax.axis("off")
@@ -335,7 +275,7 @@ def plot_curves(setting, histories):
     for ax in axes:
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
-    fig.suptitle(SETTING_LABELS[setting])
+    fig.suptitle(SETTING_LABEL)
     save_fig(fig, fig_name(setting, "curves.png"))
 
 
@@ -348,57 +288,10 @@ def plot_test_acc(setting, summaries):
         bars = ax.bar(x + (k - 0.5) * bar_w, acc, bar_w, label=DOMAINS[dom], color=f"C{k}")
         ax.bar_label(bars, [f"{a:.1f}" for a in acc], padding=2, fontsize=8)
     ax.set_xticks(x, [LABELS[n] for n in names], fontsize=9)
-    ax.set(ylabel="test accuracy [%] (9 shared classes)", title=f"Test accuracy on each domain, {SETTING_LABELS[setting]}")
+    ax.set(ylabel="test accuracy [%] (9 shared classes)", title=f"Test accuracy on each domain, {SETTING_LABEL}")
     ax.grid(alpha=0.3, axis="y")
     ax.legend()
     save_fig(fig, fig_name(setting, "test_acc.png"))
-
-
-def plot_tsne(setting, models, data):
-    g = torch.Generator().manual_seed(SEED)
-    idx = {dom: torch.randperm(len(data[dom]["test"][1]), generator=g)[:TSNE_PER_DOMAIN] for dom in DOMAINS}
-    X = torch.cat([data[dom]["test"][0][idx[dom]] for dom in DOMAINS])
-    y = torch.cat([data[dom]["test"][1][idx[dom]] for dom in DOMAINS]).numpy()
-    d = np.repeat([0, 1], TSNE_PER_DOMAIN)
-    fig, axes = plt.subplots(len(models), 2, figsize=(13, 5.5 * len(models)))
-    for row, (name, model) in enumerate(models.items()):
-        emb = TSNE(init="pca", random_state=SEED).fit_transform(features(model, X).numpy())
-        for k, dom in enumerate(DOMAINS):
-            axes[row, 0].scatter(*emb[d == k].T, s=4, alpha=0.6, color=f"C{k}", label=DOMAINS[dom])
-        for c in range(len(SHARED)):
-            axes[row, 1].scatter(*emb[y == c].T, s=4, alpha=0.6, color=plt.cm.tab10(c), label=SHARED[c])
-        axes[row, 0].set_title(f"{LABELS[name]}: coloured by domain")
-        axes[row, 1].set_title(f"{LABELS[name]}: coloured by class")
-        for ax in axes[row]:
-            ax.set_xticks([])
-            ax.set_yticks([])
-            ax.legend(fontsize=8, markerscale=3)
-    fig.suptitle(f"t-SNE of the 256-d features, {TSNE_PER_DOMAIN} test images per domain, {SETTING_LABELS[setting]}")
-    save_fig(fig, fig_name(setting, "tsne.png"))
-
-
-def plot_overview(baselines, summaries):
-    panels = [("test_acc_cifar", "CIFAR-10 test accuracy [%]"), ("test_acc_stl", "STL-10 test accuracy [%]"),
-              ("domain_probe_acc", "domain probe accuracy [%] (50 = can't tell)")]
-    x, bar_w = np.arange(len(RUNS)), 0.38
-    fig, axes = plt.subplots(1, 3, figsize=(18, 4.5))
-    for ax, (key, title) in zip(axes, panels):
-        for k, setting in enumerate(SETTINGS):
-            v = [100 * summaries[setting][n][key] for n in RUNS]
-            bars = ax.bar(x + (k - 0.5) * bar_w, v, bar_w, label=SETTING_LABELS[setting], color=f"C{k + 2}")
-            ax.bar_label(bars, [f"{a:.1f}" for a in v], padding=2, fontsize=8)
-        if key == "domain_probe_acc":
-            ax.axhline(50, color="k", ls=":", lw=1)
-        else:
-            for name, ls in [("cnn_t1", "--"), ("mlp_t1", ":")]:
-                ax.axhline(100 * baselines[name][key], color="k", ls=ls, lw=1, label=LABELS[name])
-        ax.set_xticks(x, [LABELS[n] for n in RUNS])
-        ax.set_ylim(0 if key != "domain_probe_acc" else 40, 100)
-        ax.set_title(title)
-        ax.grid(alpha=0.3, axis="y")
-    axes[1].legend(fontsize=8, loc="lower right")
-    fig.suptitle("All Task 4 runs: 3 ways of using the domain label × 2 settings")
-    save_fig(fig, fig_name(None, "overview.png"))
 
 
 def main():
@@ -412,20 +305,13 @@ def main():
             **{f"n_{split}_{dom}": len(data[dom][split][1]) for dom in DOMAINS for split in ("train", "val", "test")}}
     run_dir().mkdir(parents=True, exist_ok=True)
     (run_dir() / "baselines.json").write_text(json.dumps(baselines, indent=2))
-    (run_dir() / "pixel_probe.json").write_text(json.dumps(pixel_probe(data), indent=2))
-    all_summaries = {}
-    for setting, stl_labels in SETTINGS.items():
-        histories, models, summaries = {}, {}, {}
-        for name, lam_max in RUNS.items():
-            histories[name], models[name] = train_run(setting, name, lam_max, data)
-            summaries[name] = summarize(setting, name, lam_max, histories[name], models[name], data)
-        (run_dir(setting) / "summary.json").write_text(
-            json.dumps({"meta": {**meta, "stl_labels": stl_labels}, **summaries}, indent=2))
-        all_summaries[setting] = summaries
-        plot_curves(setting, histories)
-        plot_test_acc(setting, {**baselines, **summaries})
-        plot_tsne(setting, models, data)
-    plot_overview(baselines, all_summaries)
+    histories, models, summaries = {}, {}, {}
+    for name, lam_max in RUNS.items():
+        histories[name], models[name] = train_run(SETTING, name, lam_max, data)
+        summaries[name] = summarize(SETTING, name, lam_max, histories[name], models[name], data)
+    (run_dir(SETTING) / "summary.json").write_text(json.dumps({"meta": meta, **summaries}, indent=2))
+    plot_curves(SETTING, histories)
+    plot_test_acc(SETTING, {**baselines, **summaries})
 
 
 if __name__ == "__main__":
