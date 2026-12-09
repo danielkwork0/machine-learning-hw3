@@ -155,37 +155,37 @@ def print_table(summaries):
 
 
 def plot_search(all_runs):
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    for ax, (kind, runs) in zip(axes, all_runs.items()):
+    for kind, runs in all_runs.items():
+        fig, ax = plt.subplots(figsize=(10, 5))
         runs = sorted(runs, key=lambda r: max(r["history"]["val_acc"]))
         acc = [max(r["history"]["val_acc"]) for r in runs]
         chosen = chosen_run(kind, runs)
         colors = ["tab:red" if r is chosen else "tab:blue" if kind == "mlp" else "tab:orange" for r in runs]
         ax.barh(range(len(runs)), acc, color=colors)
-        ax.set_yticks(range(len(runs)), [config_name(r["config"]) for r in runs], fontsize=7)
+        ax.set_yticks(range(len(runs)), [config_name(r["config"]) for r in runs], fontsize=8)
         ax.set_xlim(min(acc) - 0.05, max(acc) + 0.02)
         ax.set_xlabel("best validation accuracy")
         ax.set_title(f"{kind.upper()} hyperparameter search ({MODELS[kind]['epochs']} epochs)")
-    save_fig(fig, "task1_search.png")
+        save_fig(fig, f"task1_search_{kind}.png")
 
 
 def plot_search_curves(all_runs):
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-    for row, (kind, runs) in enumerate(all_runs.items()):
+    for kind, runs in all_runs.items():
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4))
         best = chosen_run(kind, runs)
         for r in runs:
             h = r["history"]
             epochs = np.arange(1, len(h["val_acc"]) + 1)
             lw, alpha = (2.5, 1) if r is best else (1, 0.35)
             label = config_name(r["config"]) if r is best else None
-            axes[row, 0].plot(epochs, h["val_acc"], lw=lw, alpha=alpha, label=label)
-            axes[row, 1].plot(epochs, h["val_loss"], lw=lw, alpha=alpha)
-        axes[row, 0].set(xlabel="epoch", ylabel="val accuracy", title=f"{kind.upper()} search: validation accuracy")
-        axes[row, 1].set(xlabel="epoch", ylabel="val loss", title=f"{kind.upper()} search: validation loss")
-        axes[row, 0].legend(fontsize=8)
-    for ax in axes.flat:
-        ax.grid(alpha=0.3)
-    save_fig(fig, "task1_search_curves.png")
+            axes[0].plot(epochs, h["val_acc"], lw=lw, alpha=alpha, label=label)
+            axes[1].plot(epochs, h["val_loss"], lw=lw, alpha=alpha)
+        axes[0].set(xlabel="epoch", ylabel="val accuracy", title=f"{kind.upper()} search: validation accuracy")
+        axes[1].set(xlabel="epoch", ylabel="val loss", title=f"{kind.upper()} search: validation loss")
+        axes[0].legend(fontsize=8)
+        for ax in axes:
+            ax.grid(alpha=0.3)
+        save_fig(fig, f"task1_search_curves_{kind}.png")
 
 
 def plot_curves(all_runs):
